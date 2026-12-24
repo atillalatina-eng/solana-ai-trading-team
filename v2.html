@@ -1,0 +1,44 @@
+<!doctype html><html lang="az"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://raw.githubusercontent.com; base-uri 'none'">
+<title>Solana V2 • Günlük sınaq</title>
+<style>
+*{box-sizing:border-box}body{background:#0b1220;color:#edf4fe;margin:0 auto;padding:28px 17px 60px;max-width:650px;font:16px/1.5 system-ui}header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}small,p{color:#b2c3d7;font-size:14px}header{letter-spacing:2px;font-size:12px;color:#74ead1}header b{border:1px solid #35625c;border-radius:30px;padding:5px 12px}h1{font-size:26px;letter-spacing:-1px}section{padding:18px;background:linear-gradient(115deg,#193747,#19223c);border-radius:19px;margin:16px 0}strong{font-size:37px;display:block;letter-spacing:-1px}button,a{border:0;padding:12px;border-radius:12px;background:#21314a;color:inherit;font:600 15px system-ui;min-height:46px;text-decoration:none}button{cursor:pointer;width:100%;background:#73eed1;color:#0b2430}h2{font-size:18px;margin-top:26px}article{border-top:1px solid #26364e;padding:12px 0;overflow-wrap:anywhere}em{font-style:normal;color:#76edd3}.neg{color:#ffaba8}progress{width:100%;accent-color:#73eed1;margin-top:14px}nav a{flex:1;text-align:center}
+</style>
+<header>◢ SOLANA V2 <b>VİRTUAL</b></header>
+<h1>Günlük sınaq</h1><small id="time"></small>
+<section><small>Açıq mövqelərlə birlikdə · USD</small><strong id="equity">—</strong>
+<div class="row"><span id="daily">—</span><span id="cash"></span></div>
+<progress id="bar" max="70" value="20"></progress><div class="row"><small>−$20 hədd</small><small>+$50 hədəf</small></div></section>
+<button id="reload">Jurnalı yenilə</button><p id="status" role="status">Məlumat alınır…</p>
+<nav class="row"><a id="closed">Əməliyyatlar CSV</a><a id="days">Günlər CSV</a></nav>
+<h2>Açıq mövqelər</h2><div id="pos"></div><h2>Son bağlanmalar</h2><div id="log"></div><h2>Günlərin yekunu</h2><div id="history"></div>
+<p>Hər Bakı gününə $200. Vaxtlar Bakı vaxtıdır. Panel yalnız jurnalı oxuyur. Qiymətləri GitHub Actions plan üzrə yoxlayır. Gecikmə mümkündür. SL və TP müşahidə olunan qiymətlə hesablanır.</p>
+<script>
+const $=id=>document.getElementById(id),money=n=>(n<0?'−':'')+'$'+Math.abs(n).toFixed(2);
+const url='https://raw.githubusercontent.com/atillalatina-eng/solana-ai-trading-team/paper-v2/';
+for(const k of ['closed','days'])$(k).href=url+k+'.csv';
+function show(k,items){
+ const box=$(k);box.textContent=items.length?'':'Qeyd yoxdur.';
+ for(const q of items.slice(-15).reverse()){
+ const a=document.createElement('article'),row=document.createElement('div'),v=document.createElement('em'),sub=document.createElement('small');
+ row.className='row';row.textContent=q.symbol||q.day;
+ const n=q.pnl??q.size*(.99*q.last/q.entry-1.01);
+ v.textContent=(q.reason||'')+' '+money(n);if(n<0)v.className='neg';
+ sub.textContent=q.day?'Yekun '+money(q.balance):q.end?q.end.slice(0,16).replace('T',' ')+' · '+q.entry.toPrecision(5)+' → '+q.last.toPrecision(5):(q.stale?'Köhnə qiymət · ':'')+q.last.toPrecision(5)+' · SL '+q.stop.toPrecision(5)+' / TP '+q.target.toPrecision(5);
+ row.append(v);a.append(row,sub);box.append(a)
+ }}
+async function read(){
+ if($('reload').disabled)return;
+ $('reload').disabled=true;
+ try{
+ const r=await fetch(url+'state.json?t='+Date.now(),{cache:'no-store',credentials:'omit'});if(!r.ok)throw Error();
+ const s=await r.json(),delta=s.equity-200;
+ $('equity').textContent=money(s.equity);$('cash').textContent='Balans '+money(s.cash);$('daily').textContent='Günlük '+money(delta);$('bar').value=delta+20;
+ $('time').textContent='Son yoxlama · '+s.updated.slice(0,19).replace('T',' ');
+ $('status').textContent=(Date.now()-Date.parse(s.updated)>900000?'15 dəqiqədən çox gecikmə. ':'')+(s.pending||s.halt||'Aktiv')+' · '+s.feed;
+ show('pos',s.positions);show('log',s.closed);show('history',s.days)
+ }catch{$('status').textContent='Jurnal yenilənmədi. Actions bölməsində ilk uğurlu icranı yoxla. Əvvəlki rəqəmlər köhnə ola bilər.'}
+ finally{$('reload').disabled=false}
+}
+$('reload').onclick=read;read();setInterval(read,60000)
+</script></html>
