@@ -1,0 +1,191 @@
+name: Solana V2 Paper
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '2-59/5 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: solana-v2-paper
+  cancel-in-progress: false
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+      - name: Virtual scan and journal
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin refs/heads/paper-v2 >/dev/null; then
+            git fetch --depth=1 origin refs/heads/paper-v2
+            git switch --detach FETCH_HEAD
+            test -s state.json
+          else
+            result=$?
+            test "$result" = 2
+            git switch --orphan paper-v2
+          fi
+          python3 -I - <<'PYSIM'
+          """Solana V2. Read-only DEX data, paper balances only."""
+          import datetime as dt, time, csv, json, math, re, urllib.request, os
+          from pathlib import Path
+
+          def date(t):
+              return dt.datetime.fromtimestamp(t,dt.timezone(dt.timedelta(hours=4))).isoformat(timespec='seconds')
+
+          def fresh(t):
+              return dict(day=date(t)[:10],cash=200.,equity=200.,positions=[],closed=[],days=[],cool={},halt='',pending='',updated=date(t))
+
+          def num(v):
+              try:
+                  n=float(v)
+                  if math.isfinite(n): return n
+              except (ValueError,TypeError): pass
+              return 0.
+
+          def valid(a):
+              return isinstance(a,str) and re.fullmatch('[1-9A-HJ-NP-Za-km-z]{32,44}',a)
+
+          def candidate(p,t):
+              try:
+                  ident=p['baseToken']['address']
+                  if not (p['chainId']=='solana' and valid(ident) and valid(p['pairAddress'])):return
+                  price=num(p['priceUsd'])
+                  age=t-num(p['pairCreatedAt'])/1000
+                  if price<=0 or age<86400 or num(p['pairCreatedAt'])<=0:return
+                  liq=num(p['liquidity']['usd']); vol=num(p['volume']['h1'])
+                  m,h,d=[float(p['priceChange'][k]) for k in ['m5','h1','h24']]
+                  b,a=[num(p['txns']['h1'][k]) for k in ['buys','sells']]
+                  if not (liq>=50000 and vol>=10000 and b+a>=30 and a>=5 and b/(b+a)>=.55 and 0<m<=10 and 0<h<=40 and -40<=d<=100):return
+                  score=m*.8+min(h,30)*.25+(b/(a+b)-.5)*12+min(vol/liq,3)*2
+                  if score<4:return
+                  # Net change is a momentum proxy, not measured volatility.
+                  sl=round(min(.08,.04+abs(d)*.0004),5)
+                  symbol=re.sub('[^A-Za-z0-9._]','_',str(p['baseToken']['symbol']))[:20] or 'token'
+                  return dict(id=ident,pair=p['pairAddress'],symbol=symbol,entry=price,last=price,high=price,
+                      sl=sl,stop=price*(1-sl),target=price*(1+2*sl),size=round(min(30,2/(sl+.01*(2-sl))),2),
+                      start=t,score=score,change24=d,stale=False)
+              except (ValueError,TypeError,KeyError,ZeroDivisionError):return
+
+          def net(q):
+              return round(q['size']*(.99*q['last']/q['entry']-1.01),8)
+
+          def close(s,q,t,reason):
+              s['cash']=round(s['cash']+net(q),8)
+              s['positions'].remove(q)
+              s['closed'].append(dict(q,end=date(t),reason=reason,pnl=net(q),balance=s['cash']))
+              s['cool'][q['id']]=t+3600
+
+          def tick(s,t,prices,pairs):
+              stamp=date(t);day=stamp[:10];s['updated']=stamp
+              if day<s['day']:raise ValueError('Clock moved backwards')
+              s['cool']={k:v for k,v in s['cool'].items() if v>t}
+              for q in s['positions']:
+                  x=num(prices.get(q['pair']))
+                  q['stale']=x<=0
+                  if x>0:q['last']=x;q['high']=max(x,q['high'])
+              def mark():
+                  s['equity']=round(s['cash']+sum(map(net,s['positions'])),8)
+                  return s['equity']-200
+              def limit():
+                  pnl=mark()
+                  if not s['halt'] and (pnl<=-20 or pnl>=50):
+                      s['halt']='DAY_SL' if pnl<0 else 'DAY_TP'
+              limit()
+              if day!=s['day'] or s['halt']:
+                  for q in s['positions'][:]:
+                      if not q['stale']:close(s,q,t,s['halt'] or 'MIDNIGHT')
+                  mark()
+                  if s['positions']:
+                      s['pending']='Qiymət gözlənilir. Bağlanma tamamlanmayıb.';return
+                  s['pending']=''
+                  if day!=s['day']:
+                      days=s['days']+[dict(day=s['day'],balance=s['cash'],pnl=round(s['cash']-200,8),reason=s['halt'] or 'MIDNIGHT')]
+                      s.update(dict(fresh(t),days=days[-366:],closed=s['closed'][-1500:],cool=s['cool']))
+                  else:return
+              for q in s['positions'][:]:
+                  if q['stale']:continue
+                  x=q['last']
+                  if x>=q['target']:close(s,q,t,'TP')
+                  elif x<=q['stop']:close(s,q,t,'TRAIL' if q['stop']>q['entry'] else 'SL')
+                  elif t-q['start']>=86400:close(s,q,t,'24H')
+                  elif x>=q['entry']*(1+q['sl']):
+                      q['stop']=max(q['stop'],q['entry']*1.021,q['high']*(1-q['sl']*.6))
+              s['pending']='Köhnə qiymət. Yeni giriş bağlıdır.' if any(q['stale'] for q in s['positions']) else ''
+              mark()
+              if s['pending']:return
+              best={}
+              for p in pairs:
+                  if not isinstance(p,dict) or p.get('chainId')!='solana':continue
+                  base=p.get('baseToken') or {}
+                  if not isinstance(base,dict) or not valid(base.get('address')):continue
+                  k=base['address']
+                  def liquidity(x):
+                      obj=x.get('liquidity')
+                      return num(obj.get('usd')) if isinstance(obj,dict) else 0
+                  if k not in best or liquidity(p)>liquidity(best[k]):best[k]=p
+              choices=filter(None,(candidate(p,t) for p in best.values()))
+              for q in sorted(choices,key=lambda x:-x['score']):
+                  if len(s['positions'])>=2:break
+                  if q['id'] in s['cool'] or any(x['id']==q['id'] for x in s['positions']):continue
+                  risk=sum(max(0,net(x)+x['size']*(x['sl']+.01*(2-x['sl']))) for x in s['positions'])
+                  if s['equity']-risk-2.01<180:continue
+                  s['positions'].append(q);mark()
+              s['closed']=s['closed'][-1500:]
+
+          def get(path):
+              try:
+                  req=urllib.request.Request('https://api.dexscreener.com/'+path,headers={'User-Agent':'SolanaPaper/2'})
+                  with urllib.request.urlopen(req,timeout=10) as r:return json.load(r)
+              except Exception:return None
+
+          def scan(s):
+              prices={};pairs=[];ids=[]
+              for q in s['positions']:
+                  if not valid(q['pair']):raise ValueError('Invalid pair')
+                  r=get('latest/dex/pairs/solana/'+q['pair'])
+                  if not isinstance(r,dict):continue
+                  for p in r.get('pairs') or []:
+                      if isinstance(p,dict) and p.get('chainId')=='solana' and p.get('pairAddress')==q['pair'] and (p.get('baseToken') or {}).get('address')==q['id']:
+                          prices[q['pair']]=num(p.get('priceUsd'))
+              if not s['halt'] or date(time.time())[:10]!=s['day']:
+                  for tag in ['token-profiles','token-boosts']:
+                      data=get(tag+'/latest/v1')
+                      if not isinstance(data,list):continue
+                      for p in data:
+                          if not isinstance(p,dict) or p.get('chainId')!='solana':continue
+                          k=p.get('tokenAddress')
+                          if valid(k) and k not in ids:ids.append(k)
+                  ids=ids[:20]
+                  if ids:
+                      data=get('tokens/v1/solana/'+','.join(ids))
+                      if isinstance(data,list):pairs=[p for p in data if isinstance(p,dict) and (p.get('baseToken') or {}).get('address') in ids]
+              tick(s,time.time(),prices,pairs)
+              s['feed']=str(len(ids))+' ünvan, '+str(len(pairs))+' cüt' if pairs else ('Giriş dayandırılıb' if s['halt'] else 'Yeni bazar məlumatı yoxdur')
+
+          def report(s):
+              lines=['## Solana V2 • Virtual',s['updated'],'',f"Balans ${s['cash']:.2f} · Açıq mövqelərlə ${s['equity']:.2f} · Günlük {s['equity']-200:+.2f} USD",
+                  s.get('feed',''),s['pending'] or s['halt'] or 'Aktiv','','|Token|Giriş|Son|SL|TP|Xalis USD|','|---|---|---|---|---|---|']
+              for q in s['positions']:lines.append(f"|{q['symbol']}|{q['entry']:.6g}|{q['last']:.6g}|{q['stop']:.6g}|{q['target']:.6g}|{net(q):+.2f}|")
+              return '\n'.join(lines)
+
+          if __name__=='__main__':
+              path=Path('state.json')
+              s=json.loads(path.read_text()) if path.exists() else fresh(time.time())
+              scan(s)
+              path.write_text(json.dumps(s,ensure_ascii=False,allow_nan=False,indent=1))
+              for name,keys in [('closed','end symbol id pair entry last size sl target reason pnl balance'),('days','day balance pnl reason')]:
+                  with open(name+'.csv','w',encoding='utf-8-sig') as f:
+                      w=csv.DictWriter(f,fieldnames=keys.split(),extrasaction='ignore');w.writeheader();w.writerows(s[name])
+              print(report(s))
+              if os.getenv('GITHUB_STEP_SUMMARY'):
+                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:print(report(s),file=f)
+          PYSIM
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- state.json closed.csv days.csv
+          git commit -m 'Solana paper snapshot'
+          git push origin HEAD:refs/heads/paper-v2
