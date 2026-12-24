@@ -1,0 +1,126 @@
+<!doctype html><html lang="az"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://api.dexscreener.com; base-uri 'none'; form-action 'none'">
+<title>Solana • Sınaq jurnalı</title>
+<style>
+*{box-sizing:border-box}body{background:#0b1220;color:#edf4fe;margin:0 auto;padding:26px 16px 60px;max-width:680px;font:16px/1.5 system-ui}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}small,p,summary{color:#b2c3d7;font-size:14px}header{letter-spacing:2px;font-size:12px;color:#74ead1}header b{border:1px solid #35625c;border-radius:30px;padding:5px 12px}h1{font-size:26px;letter-spacing:-1px}section{padding:18px;background:linear-gradient(115deg,#193747,#19223c);border-radius:19px;margin:16px 0}strong{font-size:37px;display:block;letter-spacing:-1px}button,select{border:0;padding:13px;border-radius:12px;background:#21314a;color:inherit;font:600 16px system-ui;min-height:48px}button{cursor:pointer}button:disabled{opacity:.55}select,#go{width:100%}#go{background:#73eed1;color:#0b2430}h2{font-size:18px;margin-top:26px}article{border-top:1px solid #26364e;padding:12px 0;overflow-wrap:anywhere}em{font-style:normal;color:#76edd3}.neg{color:#ffaba8}details{margin-top:24px}#status{min-height:42px}nav button{flex:1;font-size:14px}svg{width:100%;height:68px}footer{margin-top:20px;font-size:13px;color:#9baec6}
+</style>
+<header>◢ SOLANA <b>VİRTUAL</b></header><h1>Sınaq jurnalı</h1>
+<select id="mode" aria-label="Məlumat mənbəyi"><option value="demo">Nümunə · süni qiymətlər</option><option value="market">Bazar · DEX Screener</option></select>
+<section><small>Balans · USD</small><strong id="bal"></strong>
+<svg viewBox="0 0 320 64" preserveAspectRatio="none" aria-label="Bağlanmış əməliyyatlardan sonra balans"><polyline id="line" stroke="#73eed1" fill="none" stroke-width="2"/></svg>
+<div class="row"><div><small>Bu gün</small><div id="day"></div></div><div><small>Açıq</small><div id="count"></div></div><div><small>Bağlı</small><div id="closed"></div></div></div></section>
+<button id="go"></button><p id="status" role="status"></p>
+<nav><button id="csv">CSV endir</button><button id="clear">Sıfırla</button></nav>
+<h2>Açıq mövqelər</h2><div id="positions"></div>
+<h2>Son nəticələr</h2><div id="results"></div>
+<details><summary>Qaydalar və məhdudiyyətlər</summary>
+<p>Hər düymə basılışı bir yoxlamadır. Arxa planda izləmə yoxdur. Bazar rejimində əvvəlcə açıq cütlər yoxlanır. Qiymət yoxdursa mövqe açıq qalır. Balansa yalnız bağlanan əməliyyatlar daxildir.</p>
+<p>Stop −8%, hədəf +16%, hər tərəfdə 1% xərc. Mövqe ən çox $12.50 və balansın 20%-i qədərdir. Günlük xalis nəticə +$20 və ya −$5 həddinə çatanda Bakı vaxtı ilə növbəti günədək yeni giriş dayandırılır. Qiymət sıçrayışı və xərclər itkini artıra bilər.</p>
+<p>Yalnız bu brauzerdə saxlanır. Məlumatları silməzdən əvvəl CSV endir. Bazar filtrləri tokenin təhlükəsizliyini təsdiqləmir. Nümunə nəticələri gəlir proqnozu deyil.</p></details>
+<footer>Pul kisəsi, depozit və real sifariş yoxdur. • v1.0</footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), usd=x=>(x<0?'−':'')+'$'+Math.abs(x).toFixed(2), round=x=>Math.round(x*1e8)/1e8;
+const today=()=>new Date(Date.now()+14400000).toISOString().slice(0,10);
+const fresh=()=>({balance:100,pos:[],log:[],date:today(),daily:0,halt:false,step:0});
+let s,mode,mem={},warning='';
+function load(){
+ mode=$('mode').value;
+ try{s=mem[mode]||JSON.parse(localStorage.getItem('solsim1-'+mode))||fresh()}catch{s=mem[mode]||fresh();warning='Yaddaş əlçatan deyil. CSV endir.'}
+ render(mode==='demo'?'Hər addım bir süni qiymət dəstini yoxlayır.':'İlk yoxlama mövqe aça bilər. Qiyməti yeniləmək üçün təkrar yoxla.')
+}
+function save(){
+ mem[mode]=s;
+ try{localStorage.setItem('solsim1-'+mode,JSON.stringify(s))}catch{warning='Yaddaş doludur və ya bağlıdır. CSV endir.'}
+}
+function rollover(){
+ if(s.date!==today()){s.date=today();s.daily=0;s.halt=false}
+}
+function score(p){
+ const {price,liq,vol,m,h,b,a}=p,r=b/(b+a);
+ if(![price,liq,vol,m,h,b,a].every(Number.isFinite)||price<=0||liq<10000||vol<5000||a<0||b<0||b+a<5||m<=0||h<=0||r<.52)return 0;
+ return Math.min(m,20)*.8+Math.min(h,30)*.25+(r-.5)*12+Math.min(vol/liq,3)*2
+}
+function enter(p){
+ if(s.halt||s.pos.length>=2||s.pos.some(q=>q.id===p.id)||!(score(p)>=4))return;
+ const size=Math.min(12.5,s.balance*.2);
+ if(size>0)s.pos.push({...p,size,start:new Date().toISOString(),last:p.price})
+}
+function monitor(prices){
+ let missing=0;
+ s.pos=s.pos.filter(q=>{
+ const x=prices.get(q.pair);
+ if(!Number.isFinite(x)||x<=0){missing++;q.stale=true;return true}
+ q.stale=false;q.last=x;
+ if(x>q.price*.92&&x<q.price*1.16)return true;
+ const value=x/q.price*q.size,cost=(value+q.size)*.01,net=round(value-q.size-cost);
+ s.balance=round(s.balance+net);s.daily=round(s.daily+net);
+ s.log.push({...q,end:new Date().toISOString(),why:x<q.price?'SL':'TP',cost,net,balance:s.balance});
+ if(s.daily>=20||s.daily<=-5)s.halt=true;
+ return false
+ });return missing
+}
+function demo(){
+ const i=s.step++,pair='TEST'+i;
+ monitor(new Map(s.pos.map(q=>[q.pair,[116,92,90,118,92,92][(i-1)%6]])));
+ enter({id:pair,pair,symbol:pair,price:100,liq:20000,vol:9000,m:5,h:8,b:64,a:36});
+ return 'Addım '+s.step+' · Süni qiymətlər. İlk bağlanma ikinci addımdadır.'
+}
+const valid=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
+async function get(path){
+ const c=new AbortController(),t=setTimeout(()=>c.abort(),9000);
+ try{const r=await fetch('https://api.dexscreener.com/'+path,{credentials:'omit',signal:c.signal,cache:'no-store'});
+ if(!r.ok)throw Error();return await r.json()}finally{clearTimeout(t)}
+}
+async function market(){
+ const prices=new Map();
+ await Promise.all(s.pos.map(async q=>{
+ try{const data=await get('latest/dex/pairs/solana/'+q.pair);
+ const p=data.pairs.find(p=>p.chainId==='solana'&&p.pairAddress===q.pair&&p.baseToken.address===q.id);
+ prices.set(q.pair,+p.priceUsd)}catch{}
+ }));
+ rollover();const missing=monitor(prices);save();
+ if(missing)return missing+' mövqedə qiymət yoxdur. Yeni giriş buraxıldı.';
+ if(s.halt)return '';
+ const sources=await Promise.allSettled(['token-profiles','token-boosts'].map(x=>get(x+'/latest/v1')));
+ const ids=[...new Set(sources.flatMap(x=>Array.isArray(x.value)?x.value:[]).filter(x=>x.chainId==='solana'&&valid(x.tokenAddress)).map(x=>x.tokenAddress))].slice(0,20);
+ if(!ids.length)return 'Mənbələrdən Solana ünvanı alınmadı. Sonra yenidən yoxla.';
+ const pairs=await get('tokens/v1/solana/'+ids.join(','));
+ if(!Array.isArray(pairs)||!pairs.length)throw Error();
+ let n=0;
+ for(const id of ids){
+ const p=pairs.filter(x=>x.chainId==='solana'&&x.baseToken?.address===id&&valid(x.pairAddress)&&+x.priceUsd>0).sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+ if(!p)continue;n++;
+ enter({id,pair:p.pairAddress,symbol:String(p.baseToken.symbol||'?').slice(0,18),price:+p.priceUsd,liq:+p.liquidity?.usd,vol:+p.volume?.h1,m:+p.priceChange?.m5,h:+p.priceChange?.h1,b:+p.txns?.h1?.buys,a:+p.txns?.h1?.sells})
+ }
+ return n+' token yoxlandı. '+(s.pos.length?'Qiymətləri yenidən yoxlamağı unutma.':'Uyğun giriş yoxdur.')
+}
+function render(msg){
+ rollover();$('bal').textContent=usd(s.balance);$('day').textContent=usd(s.daily);$('count').textContent=s.pos.length+' / 2';$('closed').textContent=s.log.length;
+ const a=[100,...s.log.slice(-90).map(q=>q.balance)],lo=Math.min(...a),hi=Math.max(...a);
+ $('line').setAttribute('points',hi===lo?'0,32 320,32':a.map((v,i)=>[320*i/(a.length-1),60-56*(v-lo)/(hi-lo)].join(',')).join(' '));
+ $('go').textContent=mode==='demo'?'Növbəti addım':'Bazarı yoxla';
+ $('status').textContent=[s.halt?'Günlük həddə çatdın. Yeni giriş bağlıdır.':'',msg,warning].join(' ');
+ for(const [id,rows] of [['positions',s.pos],['results',s.log.slice(-12).reverse()]]){
+ const box=$(id);box.textContent=rows.length?'':'Hələ qeyd yoxdur.';
+ for(const q of rows){
+ const el=document.createElement('article'),head=document.createElement('div'),v=document.createElement('em'),sub=document.createElement('small');
+ head.className='row';head.textContent=q.symbol;v.textContent=q.why?q.why+' · '+usd(q.net):usd(q.size);if(q.net<0)v.className='neg';
+ head.append(v);sub.textContent=q.price.toPrecision(5)+' → '+q.last.toPrecision(5)+(q.stale?' · köhnə qiymət':'')+(q.why?' · '+new Date(q.end).toLocaleString('az-AZ'):' · SL '+(q.price*.92).toPrecision(4)+' / TP '+(q.price*1.16).toPrecision(4));
+ el.append(head,sub);box.append(el)
+ }}
+}
+$('mode').onchange=load;
+$('go').onclick=async()=>{
+ const controls=document.querySelectorAll('button,select');controls.forEach(x=>x.disabled=true);
+ $('status').textContent='Yoxlanır…';rollover();let msg;
+ try{msg=mode==='demo'?demo():await market()}catch{msg='Bazar məlumatı alınmadı. Bağlantını yoxla və yenidən sına.'}
+ finally{save();render(msg);controls.forEach(x=>x.disabled=false)}
+};
+$('clear').onclick=()=>{if(confirm('Bu rejimin bütün qeydləri silinsin?')){s=fresh();save();render('Yeni sınaq başladı.')}};
+$('csv').onclick=()=>{
+ const rows=[['Rejim','Giriş UTC','Çıxış UTC','Token','Cüt','Giriş USD','Son USD','Ölçü USD','Səbəb','Xərc USD','Xalis USD','Balans USD'],...[...s.log,...s.pos].map(q=>[mode,q.start,q.end,q.symbol.replace(/[^A-Za-z0-9_.]/g,'_'),q.pair,q.price,q.last,q.size,q.why||(q.stale?'STALE':'OPEN'),q.cost?.toFixed(8),q.net,q.balance])];
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download='solana-'+mode+'-'+today()+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+};
+load();
+</script></html>
