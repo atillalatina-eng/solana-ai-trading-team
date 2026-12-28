@@ -1,5 +1,5 @@
 {
- "day": "2026-12-28",
+ "day": "2026-12-29",
  "cash": 200.0,
  "equity": 200.0,
  "positions": [],
@@ -22,11 +22,17 @@
    "balance": 200.0,
    "pnl": 0.0,
    "reason": "MIDNIGHT"
+  },
+  {
+   "day": "2026-12-28",
+   "balance": 200.0,
+   "pnl": 0.0,
+   "reason": "MIDNIGHT"
   }
  ],
  "cool": {},
  "halt": "",
  "pending": "",
- "updated": "2026-12-28T23:31:31+04:00",
+ "updated": "2026-12-29T00:11:31+04:00",
  "feed": "20 ünvan, 20 cüt"
 }
