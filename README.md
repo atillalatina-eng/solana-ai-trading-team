@@ -1,1 +1,1 @@
-# solana-ai-trading-team
+stop
